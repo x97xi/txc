@@ -1,0 +1,173 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- HELPERS ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // ---------- USERS ----------
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isSignedIn() && request.auth.uid == userId;
+
+      allow update: if isAdmin()
+        || (
+          isOwner(userId)
+          && !changedKeys().hasAny([
+            'planExpiry','planStart','planStatus',
+            'redeemCooldown','isAdmin','blocked','blockedAt','blockReason',
+            'restorePending','unblockedAt','restoredAt'
+          ])
+          && !changedKeys().hasAny(['planName', 'credits'])
+        )
+        || (
+          isOwner(userId)
+          && changedKeys().hasOnly(['planName', 'credits'])
+          && request.resource.data.planName == 'Custom'
+        )
+        || (
+          isOwner(userId)
+          && changedKeys().hasOnly(['restorePending','restoredAt'])
+          && request.resource.data.restorePending == false
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------- USER SECURITY ----------
+    match /user_security/{uid} {
+      allow read, write: if isSignedIn() && request.auth.uid == uid;
+    }
+    match /pin_security/{uid} {
+      allow read, write: if isOwner(uid) || isAdmin();
+    }
+
+    // ---------- BLOCK APPEALS ----------
+    match /block_appeals/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow update: if (
+        isOwner(uid)
+        && request.resource.data.status == 'pending'
+        && !changedKeys().hasAny(['status','reviewedAt'])
+      ) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ---------- ADMIN MESSAGES ----------
+    match /admin_messages/{id} {
+      allow create: if isAdmin()
+        || (isSignedIn() && request.resource.data.user_uid != null);
+      allow read, update: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.user_uid == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.numericUid
+      );
+      allow delete: if isAdmin();
+    }
+
+    // ---------- REDEEM CARDS ----------
+    match /redeem_cards/{cardId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        resource.data.redeemedBy == request.auth.uid ||
+        isAdmin()
+      );
+      allow write: if isAdmin();
+    }
+
+    // ---------- ORDERS VALIDATION ----------
+    function isValidOrder() {
+      return isSignedIn()
+        && request.resource.data.firebaseUid == request.auth.uid
+        && request.resource.data.status == "pending";
+    }
+
+    match /crypto_orders/{id} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.firebaseUid == request.auth.uid);
+      allow create: if isValidOrder();
+      allow update, delete: if isAdmin();
+    }
+
+    match /bank_orders/{id} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.firebaseUid == request.auth.uid);
+      allow create: if isValidOrder();
+      allow update, delete: if isAdmin();
+    }
+
+    match /plan_orders/{id} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.firebaseUid == request.auth.uid);
+      allow create: if isValidOrder();
+      allow update, delete: if isAdmin();
+    }
+
+    match /custom_plan_applications/{id} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.firebaseUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.firebaseUid == request.auth.uid
+        && request.resource.data.status == "pending";
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------- CUSTOM QR DESIGNS (CQR) ----------
+    // Doc id == user's Firebase uid. Only the owner (to render their QR) and
+    // admins can read. Only admins can create / update / delete.
+    match /custom_qr_designs/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- VAULTS ----------
+    match /vaults/{vaultId} {
+      allow read: if true;
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update, delete: if (isSignedIn() && resource.data.ownerId == request.auth.uid) || isAdmin();
+    }
+
+    // ---------- MESSAGES ----------
+    match /messages/{messageId} {
+      allow read: if true;
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isAdmin()
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+        || (isSignedIn() && changedKeys().hasOnly(['viewCount', 'status']));
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+    }
+
+    // ---------- INBOX ----------
+    match /inbox/{id} {
+      allow read, update, delete: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isAdmin();
+    }
+
+    // ---------- SETTINGS ----------
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /announcements/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /tutorials/{id}     { allow read: if true; allow write: if isAdmin(); }
+
+    // ---------- DEFAULT DENY ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

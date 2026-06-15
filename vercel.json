@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "routes": [
+    { "handle": "filesystem" },
+    { "src": "^/v/([^/]+)/?$", "dest": "/api/vault-meta?vaultId=$1" },
+    { "src": "/(.*)", "dest": "/index.html" }
+  ]
+}
